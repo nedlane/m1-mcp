@@ -580,7 +580,7 @@ source = "git+https://github.com/nedlane/m1-can.git?tag=v0.2.6#6c8a3c8f95f06bab6
 dependencies = [
  "can-dbc",
  "clap",
- "m1-core",
+ "m1-core 0.15.1",
  "m1-typecheck",
  "m1-workspace",
  "roxmltree",
@@ -600,13 +600,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "m1-core"
+version = "0.15.2"
+source = "git+https://github.com/C-Nucifora/m1-core.git?tag=v0.15.2#d2fd4394139c80d4cb59a9f4db112e3b9c1df356"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-m1",
+]
+
+[[package]]
 name = "m1-fmt"
 version = "0.18.3"
 source = "git+https://github.com/C-Nucifora/m1-fmt.git?tag=v0.18.3#f39bb322af47e27f8fe76cf05870583f148f3b74"
 dependencies = [
  "clap",
  "libc",
- "m1-core",
+ "m1-core 0.15.1",
  "m1-workspace",
  "rayon",
  "toml",
@@ -614,12 +623,12 @@ dependencies = [
 
 [[package]]
 name = "m1-lint"
-version = "0.24.2"
-source = "git+https://github.com/C-Nucifora/m1-lint.git?tag=v0.24.2#601469ee115230a08d54d77aafbdde08443d147c"
+version = "0.24.3"
+source = "git+https://github.com/C-Nucifora/m1-lint.git?tag=v0.24.3#f8295387ce238246709cf95bad4f2f4d91c6f37e"
 dependencies = [
  "clap",
  "glob",
- "m1-core",
+ "m1-core 0.15.1",
  "m1-workspace",
  "rayon",
  "serde_json",
@@ -632,7 +641,7 @@ version = "0.7.4"
 dependencies = [
  "anyhow",
  "m1-can",
- "m1-core",
+ "m1-core 0.15.2",
  "m1-fmt",
  "m1-lint",
  "m1-typecheck",
@@ -663,7 +672,7 @@ version = "0.52.0"
 source = "git+https://github.com/C-Nucifora/m1-typecheck.git?tag=v0.52.0#d63f2cc39ad04586ae2ad2fcc8e244f24cb6f8d0"
 dependencies = [
  "clap",
- "m1-core",
+ "m1-core 0.15.1",
  "m1-project",
  "m1-workspace",
  "roxmltree",
