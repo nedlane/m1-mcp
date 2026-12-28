@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
+mod common;
+
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct StdioClient {
@@ -22,7 +24,16 @@ struct StdioClient {
 
 impl StdioClient {
     fn start(log_filter: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m1-mcp"))
+        Self::start_with_tick_setting(log_filter, None)
+    }
+
+    fn start_with_tick_setting(log_filter: &str, ticks: Option<&str>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_m1-mcp"));
+        command.env_remove("M1_MCP_MAX_SIMULATION_TICKS");
+        if let Some(ticks) = ticks {
+            command.env("M1_MCP_MAX_SIMULATION_TICKS", ticks);
+        }
+        let mut child = command
             .env("RUST_LOG", log_filter)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -199,9 +210,11 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
             "m1_completeness",
             "m1_doc_lookup",
             "m1_doc_search",
+            "m1_eval_coverage",
             "m1_format",
             "m1_lint",
             "m1_lint_rule",
+            "m1_simulate",
             "m1_symbols",
             "m1_typecheck",
         ]
@@ -209,6 +222,14 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
+        if matches!(
+            tool["name"].as_str(),
+            Some("m1_simulate" | "m1_eval_coverage")
+        ) {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            assert_eq!(tool["annotations"]["openWorldHint"], false);
+        }
     }
 
     let docs = structured(&client.call(3, "m1_doc_search", json!({"query": "Absolute"})));
@@ -334,4 +355,78 @@ fn optional_corpus_smoke_is_read_only_across_project_tools() {
         before,
         "MCP corpus calls changed files"
     );
+}
+
+#[test]
+fn simulations_are_read_only_and_standard_errors_do_not_include_private_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    let before = snapshot_tree(dir.path());
+    let mut client = StdioClient::start("info");
+    client.initialize();
+    let scenario = json!({"mode":"whole-project","duration_s":0.03,"inputs":[{"channel":"Root.Bench.Speed","const":5.0}]});
+    let args = json!({"project":project,"scenario":scenario});
+    let response = client.call(2, "m1_simulate", args.clone());
+    let result = structured(&response);
+    assert_eq!(result["run"]["ticks"], 3);
+    assert_eq!(result["outputs"], json!([]));
+    assert!(!response.to_string().contains("Bench"));
+    assert!(
+        !response
+            .to_string()
+            .contains(&dir.path().display().to_string())
+    );
+    let caps = structured(&client.call(3, "m1_eval_coverage", json!({"project":project})));
+    assert_eq!(caps["periodic"]["count"], 2);
+    let mut explicit = args.clone();
+    explicit["outputs"] = json!(["Root.Bench.Response"]);
+    let selected = structured(&client.call(4, "m1_simulate", explicit));
+    assert_eq!(selected["outputs"][0]["last_value"], 13.5);
+    let mut invalid = args.clone();
+    invalid["scenario"]["simulation"] = json!({"sensors":[{"channel":"PrivateNeverPrint"}]});
+    let mut wrong = args;
+    wrong["project"] = json!(dir.path().join("PrivateNeverPrint.m1prj"));
+    for (id, bad) in [(5, invalid), (6, wrong)] {
+        let error = client.call(id, "m1_simulate", bad);
+        assert_eq!(error["error"]["code"], -32602);
+        assert!(!error.to_string().contains("PrivateNeverPrint"));
+        assert!(
+            !error
+                .to_string()
+                .contains(&dir.path().display().to_string())
+        );
+    }
+    assert!(!client.finish().contains("PrivateNeverPrint"));
+    assert_eq!(snapshot_tree(dir.path()), before);
+}
+
+#[test]
+fn optional_deployment_tick_budget_checks_automatic_and_explicit_grids() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    let mut args = json!({"project":project,"scenario":{"mode":"whole-project","duration_s":0.03,"allow_default_inputs":true}});
+    for setting in ["0", "2", "bogus"] {
+        let mut client = StdioClient::start_with_tick_setting("info", Some(setting));
+        client.initialize();
+        for (id, rate) in [(2, 0), (3, 100)] {
+            args["scenario"]["base_rate_hz"] = json!(rate);
+            let error = client.call(id, "m1_simulate", args.clone());
+            assert_eq!(error["error"]["code"], -32602, "{error}");
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("M1_MCP_MAX_SIMULATION_TICKS")
+            );
+        }
+        if setting == "2" {
+            let mut equal = args.clone();
+            equal["scenario"]["duration_s"] = json!(0.02);
+            assert_eq!(
+                structured(&client.call(4, "m1_simulate", equal))["run"]["ticks"],
+                2
+            );
+        }
+        client.finish();
+    }
 }

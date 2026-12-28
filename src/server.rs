@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::analyze::{self, Input};
-use crate::{can, completeness, doc, project_check, symbols};
+use crate::{can, completeness, doc, project_check, simulation, symbols};
 
 /// Guidance surfaced to the agent on connect.
 const INSTRUCTIONS: &str = "\
@@ -29,6 +29,8 @@ it reports unknown types, opaque references, unmodelled intrinsics, and skipped 
 `m1_lint` can return a safe fixed source without writing the file; use \
 `m1_lint_rule` for the rationale and fix behavior of an exact L-code. `m1_symbols` lists a \
 project's channels/parameters/functions.
+Use `m1_eval_coverage` to check evaluator support, then `m1_simulate` for an inline scenario. \
+Request specific outputs only when the user wants their values shared.
 CAN: never judge CAN traffic from the `.m1dbc` files alone — a DBC carries no bus until a script \
 binds it with `DBC.<Name>.Init(<bus>)` (M1 Build Error 1375 if none does), and CAN identifiers are \
 per bus. Call `m1_can` for any CAN question: it reports each DBC module's bus binding (with the \
@@ -226,6 +228,43 @@ pub struct ProjectCheckParams {
     pub firmware: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SimulateParams {
+    /// Path to the selected Project.m1prj.
+    pub project: PathBuf,
+    /// Inline m1-eval JSON object or TOML string. Provide mode, duration_s,
+    /// and for function/cone, target and base_rate_hz. Supports inputs,
+    /// initial_state, overrides, io, can.rx and serial.rx.
+    pub scenario: simulation::ScenarioInput,
+    /// Exact canonical channel paths to disclose. Omit for a counts-only run.
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    pub firmware: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EvalCoverageParams {
+    /// Path to the selected Project.m1prj.
+    pub project: PathBuf,
+    /// Include capability and function names in addition to counts.
+    #[serde(default)]
+    pub include_names: bool,
+    pub firmware: Option<String>,
+}
+
+/// Keep synchronous project loads and tick loops off the stdio runtime.
+async fn read_only<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<Json<T>, ErrorData> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ErrorData::internal_error("project analysis failed", None))?
+        .map(Json)
+        .map_err(|e| ErrorData::invalid_params(e, None))
+}
+
 /// The M1 toolchain MCP server.
 #[derive(Debug, Clone, Default)]
 pub struct M1Server;
@@ -375,6 +414,40 @@ impl M1Server {
         analyze::format(&input, p.check_only)
             .map(Json)
             .map_err(|e| ErrorData::invalid_params(e, None))
+    }
+
+    #[tool(
+        description = "Run an offline function, cone or whole-project scenario using the installed m1-eval library. Supply inline JSON or TOML. Returns tick, channel, default, CAN and serial counts. To disclose selected last values, pass exact canonical channel paths in outputs. No device access or project writes.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn m1_simulate(
+        &self,
+        Parameters(p): Parameters<SimulateParams>,
+    ) -> Result<Json<simulation::SimulationOutcome>, ErrorData> {
+        validate_firmware(p.firmware.as_deref())?;
+        read_only(move || simulation::simulate(&p.project, &p.scenario, &p.outputs)).await
+    }
+
+    #[tool(
+        description = "Inspect static evaluator support, assumptions, adapter routes, stubs, unsupported calls and scheduling for one project. This checks capabilities without running code. Set include_names for function and capability names.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn m1_eval_coverage(
+        &self,
+        Parameters(p): Parameters<EvalCoverageParams>,
+    ) -> Result<Json<simulation::CoverageOutcome>, ErrorData> {
+        validate_firmware(p.firmware.as_deref())?;
+        read_only(move || simulation::coverage(&p.project, p.include_names)).await
     }
 
     /// List a project's workspace symbols.

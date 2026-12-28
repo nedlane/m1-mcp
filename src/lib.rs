@@ -15,6 +15,8 @@ pub mod limits;
 pub mod loader;
 pub mod project_check;
 pub mod server;
+pub mod simulation;
+mod snapshot;
 pub mod symbols;
 
 pub use server::M1Server;
