@@ -7,6 +7,7 @@
 //! its own edits. See [`server::M1Server`] for the tool set.
 
 pub mod analyze;
+pub mod calibration;
 pub mod can;
 pub mod completeness;
 pub mod doc;

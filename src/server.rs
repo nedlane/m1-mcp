@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::analyze::{self, Input};
-use crate::{can, completeness, doc, project_check, simulation, symbols};
+use crate::{calibration, can, completeness, doc, project_check, simulation, symbols};
 
 /// Guidance surfaced to the agent on connect.
 const INSTRUCTIONS: &str = "\
@@ -254,6 +254,21 @@ pub struct EvalCoverageParams {
     pub firmware: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CalibrationParams {
+    /// Baseline .m1cfg export.
+    pub before: PathBuf,
+    /// Candidate .m1cfg export.
+    pub after: PathBuf,
+    /// Include changed parameter and table names, units/type change flags and table cell counts.
+    #[serde(default)]
+    pub include_names: bool,
+    /// Individual scalar parameters whose before and after values may be disclosed.
+    #[serde(default)]
+    pub parameters: Vec<String>,
+}
+
 /// Keep synchronous project loads and tick loops off the stdio runtime.
 async fn read_only<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -414,6 +429,23 @@ impl M1Server {
         analyze::format(&input, p.check_only)
             .map(Json)
             .map_err(|e| ErrorData::invalid_params(e, None))
+    }
+
+    #[tool(
+        description = "Compare two local .m1cfg exports using M1 scalar types and ordered table sites. Returns change counts. Set include_names for changes by symbol and request specific parameters to reveal selected scalar values. Project constants are outside this comparison.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn m1_compare_calibration(
+        &self,
+        Parameters(p): Parameters<CalibrationParams>,
+    ) -> Result<Json<calibration::CalibrationOutcome>, ErrorData> {
+        read_only(move || calibration::compare(&p.before, &p.after, p.include_names, &p.parameters))
+            .await
     }
 
     #[tool(

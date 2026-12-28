@@ -207,6 +207,7 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
         vec![
             "m1_can",
             "m1_check_project",
+            "m1_compare_calibration",
             "m1_completeness",
             "m1_doc_lookup",
             "m1_doc_search",
@@ -224,7 +225,7 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
         assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
         if matches!(
             tool["name"].as_str(),
-            Some("m1_simulate" | "m1_eval_coverage")
+            Some("m1_simulate" | "m1_eval_coverage" | "m1_compare_calibration")
         ) {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -429,4 +430,33 @@ fn optional_deployment_tick_budget_checks_automatic_and_explicit_grids() {
         }
         client.finish();
     }
+}
+
+#[test]
+fn calibration_comparison_returns_selected_values_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = common::controller(dir.path()).with_file_name("parameters.m1cfg");
+    let after = dir.path().join("candidate.m1cfg");
+    std::fs::write(
+        &after,
+        std::fs::read_to_string(&before)
+            .unwrap()
+            .replace(">2.5<", ">18.75<"),
+    )
+    .unwrap();
+    let initial = snapshot_tree(dir.path());
+    let mut client = StdioClient::start("info");
+    client.initialize();
+    let mut args = json!({"before":before,"after":after});
+    let response = client.call(2, "m1_compare_calibration", args.clone());
+    assert_eq!(structured(&response)["parameters"]["modified"], 1);
+    assert!(!response.to_string().contains("Bench") && !response.to_string().contains("18.75"));
+    args["parameters"] = json!(["Bench.Gain"]);
+    let result = structured(&client.call(3, "m1_compare_calibration", args));
+    assert_eq!(
+        result["selected_values"]["Root.Bench.Gain"]["after"]["value"],
+        18.75
+    );
+    client.finish();
+    assert_eq!(snapshot_tree(dir.path()), initial);
 }
