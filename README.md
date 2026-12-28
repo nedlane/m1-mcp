@@ -133,6 +133,14 @@ base rate. Use `can.rx` and `serial.rx` for timed virtual input. The pinned
 evaluator cannot model `[simulation]` settings. The server rejects those
 requests so they cannot silently run without the requested hardware models.
 
+Use absolute channel paths when possible. Relative names resolve in the
+first scheduled function's scope. Each input, override and initial value
+must resolve to a scalar. Listing two aliases for the same channel in one
+section is an error. An override may replace an input from another section.
+Revision comparisons reject scenarios that bind to different paths across
+the two projects. All four tools reject duplicate calibration names,
+including pairs such as `Bench.Gain` and `Root.Bench.Gain`.
+
 ### Comparing tunes and revisions
 
 For `m1_compare_calibration`, pass `before` and `after` paths to existing

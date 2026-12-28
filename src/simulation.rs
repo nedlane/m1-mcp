@@ -1,5 +1,7 @@
 //! Read-only execution and capability reports backed by the tagged evaluator.
 
+mod bindings;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -143,11 +145,12 @@ fn validate_ticks(loaded: &Loaded, scenario: &Scenario, limit: usize) -> Result<
     }
 }
 
-pub(crate) fn run(loaded: &Loaded, scenario: &Scenario) -> Result<Trace, String> {
+pub(crate) fn run(loaded: &Loaded, scenario: &Scenario) -> Result<(Trace, Vec<String>), String> {
     if let Some(limit) = tick_limit(std::env::var_os(TICK_SETTING))? {
         validate_ticks(loaded, scenario, limit)?;
     }
-    m1_eval::runner::run(loaded, scenario).map_err(|e| {
+    let paths = bindings::resolve(loaded, scenario)?;
+    let trace = m1_eval::runner::run(loaded, scenario).map_err(|e| {
         // Evaluator errors may contain absolute paths, source text, private
         // symbol names and values. Return an actionable category only.
         let reason = match e.root_cause() {
@@ -174,7 +177,8 @@ pub(crate) fn run(loaded: &Loaded, scenario: &Scenario) -> Result<Trace, String>
             EvalError::InScript { .. } => "script execution failed",
         };
         format!("simulation failed. {reason}")
-    })
+    })?;
+    Ok((trace, paths))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -260,7 +264,7 @@ pub fn simulate(
 ) -> Result<SimulationOutcome, String> {
     let scenario = scenario.parse()?;
     let snapshot = Snapshot::open(project)?;
-    let trace = run(&snapshot.loaded, &scenario)?;
+    let (trace, _) = run(&snapshot.loaded, &scenario)?;
     let mut selected = Vec::new();
     for name in outputs.iter().collect::<BTreeSet<_>>() {
         let error =

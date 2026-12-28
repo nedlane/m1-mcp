@@ -74,6 +74,70 @@ fn json_function_and_cone_runs_accept_scoped_and_absolute_inputs() {
 }
 
 #[test]
+fn every_mode_rejects_unresolved_or_duplicate_targets_within_each_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    for (mode, target) in [
+        ("function", Some("Bench.Input")),
+        ("function", Some("Bench.Input.m1scr")),
+        ("function", Some("Root.Bench.Input")),
+        ("whole-project", None),
+        ("cone", Some("Root.Bench.Response")),
+    ] {
+        let base = json!({
+            "mode":mode,"target":target,"duration_s":0.02,"base_rate_hz":100,
+            "initial_state":[{"channel":"Root.Bench.Speed","value":1.0}],
+            "inputs":[{"channel":"Speed","const":4.0}],
+            "overrides":[{"channel":"Bench.Speed","const":6.0}]
+        });
+        let scenario = serde_json::from_value(base.clone()).unwrap();
+        let result = simulate(&project, &scenario, &["Root.Bench.Demand".into()]).unwrap();
+        assert_eq!(result.outputs[0].last_value, 15.0);
+        for layer in ["inputs", "overrides", "initial_state"] {
+            for name in [
+                "This.Speed",
+                "Root.Bench.PrivateUnknown",
+                "Root.Bench.Input",
+            ] {
+                let mut body = base.clone();
+                let mut second = body[layer][0].clone();
+                second["channel"] = json!(name);
+                body[layer].as_array_mut().unwrap().push(second);
+                let bad = serde_json::from_value(body).unwrap();
+                let err = simulate(&project, &bad, &[]).unwrap_err();
+                assert!(err.contains(layer), "{err}");
+                assert!(!err.contains("Bench") && !err.contains("PrivateUnknown"));
+                assert_eq!(err.contains("duplicate"), name == "This.Speed");
+            }
+        }
+    }
+}
+
+#[test]
+fn cone_inputs_use_the_first_producers_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    let xml = fs::read_to_string(&project).unwrap()
+        .replace("Root.Bench.Output", "Root.Render.Output")
+        .replace("Root.Bench.Response", "Root.Render.Response")
+        .replace("</List>", r#"<Component Classname="BuiltIn.GroupCompound" Name="Root.Render"/>
+            <Component Classname="BuiltIn.Channel" Name="Root.Render.Speed"><Props Type="f32"/></Component></List>"#);
+    fs::write(&project, xml).unwrap();
+    fs::write(
+        dir.path().join("Scripts/Bench.Output.m1scr"),
+        "Response = Root.Bench.Demand + 1.0;",
+    )
+    .unwrap();
+    let scenario = serde_json::from_value(json!({
+        "mode":"cone","target":"Root.Render.Response","duration_s":0.02,"base_rate_hz":100,
+        "inputs":[{"channel":"Speed","const":4.0},{"channel":"Root.Render.Speed","const":8.0}]
+    }))
+    .unwrap();
+    let result = simulate(&project, &scenario, &["Root.Render.Response".into()]).unwrap();
+    assert_eq!(result.outputs[0].last_value, 11.0);
+}
+
+#[test]
 fn duplicate_calibration_names_and_root_aliases_fail_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     let project = common::controller(dir.path());

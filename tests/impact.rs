@@ -58,6 +58,28 @@ fn edits_are_separate_from_potential_and_observed_changes() {
 }
 
 #[test]
+fn relative_inputs_must_target_the_same_channels_in_both_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = revisions(dir.path());
+    let xml = fs::read_to_string(&b)
+        .unwrap()
+        .replace("Root.Bench", "Root.Other");
+    fs::write(&b, xml).unwrap();
+    let tune = b.with_file_name("parameters.m1cfg");
+    let xml = fs::read_to_string(&tune)
+        .unwrap()
+        .replace("Bench.Gain", "Other.Gain");
+    fs::write(tune, xml).unwrap();
+    let input = serde_json::from_value(json!({
+        "mode":"whole-project","duration_s":0.03,"inputs":[{"channel":"Speed","const":20.0}]
+    }))
+    .unwrap();
+    let error = compare(&a, &b, Some(&input), false).unwrap_err();
+    assert!(error.contains("resolve differently"), "{error}");
+    assert!(!error.contains("Other") && !error.contains("Bench"));
+}
+
+#[test]
 fn retune_propagates_through_both_rates_without_disclosing_values() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = revisions(dir.path());

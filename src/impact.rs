@@ -269,8 +269,14 @@ fn observe(
     scenario: &m1_eval::Scenario,
     include_names: bool,
 ) -> Result<Observation, String> {
-    let a = simulation::run(before, scenario).map_err(|e| format!("baseline {e}"))?;
-    let b = simulation::run(after, scenario).map_err(|e| format!("candidate {e}"))?;
+    let (a, inputs_a) = simulation::run(before, scenario).map_err(|e| format!("baseline {e}"))?;
+    let (b, inputs_b) = simulation::run(after, scenario).map_err(|e| format!("candidate {e}"))?;
+    if inputs_a != inputs_b {
+        return Err(
+            "scenario inputs resolve differently across revisions. Use absolute channel paths"
+                .into(),
+        );
+    }
     let same_time_grid = a.time == b.time;
     let (mut added, mut removed, mut changed, mut other) =
         (Names::new(), Names::new(), Names::new(), Names::new());
