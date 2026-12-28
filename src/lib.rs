@@ -11,6 +11,7 @@ pub mod calibration;
 pub mod can;
 pub mod completeness;
 pub mod doc;
+pub mod impact;
 mod inputs;
 pub mod limits;
 pub mod loader;

@@ -206,6 +206,7 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
         names,
         vec![
             "m1_can",
+            "m1_change_impact",
             "m1_check_project",
             "m1_compare_calibration",
             "m1_completeness",
@@ -225,7 +226,9 @@ fn stdio_protocol_exposes_tools_errors_and_clean_shutdown() {
         assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
         if matches!(
             tool["name"].as_str(),
-            Some("m1_simulate" | "m1_eval_coverage" | "m1_compare_calibration")
+            Some(
+                "m1_simulate" | "m1_eval_coverage" | "m1_compare_calibration" | "m1_change_impact"
+            )
         ) {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["annotations"]["destructiveHint"], false);
@@ -459,4 +462,32 @@ fn calibration_comparison_returns_selected_values_only() {
     );
     client.finish();
     assert_eq!(snapshot_tree(dir.path()), initial);
+}
+
+#[test]
+fn impact_compares_two_local_models_without_publishing_paths_or_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let before = common::controller(&temp.path().join("baseline"));
+    let after = common::controller(&temp.path().join("candidate"));
+    std::fs::write(
+        temp.path().join("candidate/Scripts/Bench.Input.m1scr"),
+        "Demand = Speed * 23.75;",
+    )
+    .unwrap();
+    let initial = snapshot_tree(temp.path());
+    let mut client = StdioClient::start("info");
+    client.initialize();
+    let args = json!({"before":before,"after":after,"scenario":{
+        "mode":"whole-project","duration_s":0.04,"inputs":[{"channel":"Root.Bench.Speed","const":1.0}]
+    }});
+    let response = client.call(2, "m1_change_impact", args);
+    let result = structured(&response);
+    assert_eq!(result["edits"]["scripts"]["modified"]["count"], 1);
+    assert_eq!(result["potential_dependents"]["scripts"]["count"], 1);
+    assert_eq!(result["observed"]["changed_channels"]["count"], 2);
+    for secret in ["23.75", "Bench", &temp.path().display().to_string()] {
+        assert!(!response.to_string().contains(secret));
+    }
+    client.finish();
+    assert_eq!(snapshot_tree(temp.path()), initial);
 }

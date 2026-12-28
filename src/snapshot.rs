@@ -26,6 +26,24 @@ pub(crate) struct Snapshot {
     pub summary: ProjectSummary,
 }
 
+/// Optional source index for comparing two snapshots. Script bodies already
+/// live in the evaluator's parsed model, so keep only their relative paths.
+#[derive(Default)]
+pub(crate) struct SourceIndex {
+    pub project: String,
+    pub config: Option<String>,
+    pub scripts: BTreeMap<String, String>,
+    pub dbcs: BTreeMap<String, String>,
+}
+
+fn portable_path(path: &Path) -> Result<String, String> {
+    path.iter()
+        .map(|p| p.to_str().ok_or(SOURCE_ERROR))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|parts| parts.join("/"))
+        .map_err(String::from)
+}
+
 const TEMP_ERROR: &str = "cannot prepare a private evaluator snapshot";
 const SOURCE_ERROR: &str = "cannot read a regular project input within the 64 MiB file limit";
 const PROJECT_ERROR: &str =
@@ -121,12 +139,24 @@ fn script_names(xml: &mut String) -> Result<BTreeMap<String, String>, String> {
 
 impl Snapshot {
     pub fn open(project: &Path) -> Result<Self, String> {
+        Self::load(project, None, 0)
+    }
+
+    pub fn load(
+        project: &Path,
+        mut index: Option<&mut SourceIndex>,
+        already_read: usize,
+    ) -> Result<Self, String> {
         let inputs = ProjectInputs::discover(project)?;
+        inputs::check_script_count(already_read + inputs.scripts.len())?;
         let root = inputs::project_dir(project);
         let config = inputs::configuration(project)?;
         let temp = tempdir()?;
         let staged = temp.path().join(m1_workspace::PROJECT_FILE);
         let mut xml = read(project, "m1prj")?;
+        if let Some(sources) = &mut index {
+            sources.project = xml.clone();
+        }
         let names = script_names(&mut xml)?;
         write(&staged, &xml)?;
         let mut seen = BTreeSet::new();
@@ -146,14 +176,25 @@ impl Snapshot {
             } else {
                 dest.set_extension(m1_workspace::SCRIPT_EXT);
             }
+            if let Some(sources) = &mut index {
+                let key = dest
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or(NAME_ERROR)?;
+                sources.scripts.insert(key.into(), portable_path(path)?);
+            }
             write(&dest, &read(script, m1_workspace::SCRIPT_EXT)?)?;
         }
         if names.keys().any(|key| !seen.contains(key)) {
             return Err("a declared script is missing or outside the selected project".into());
         }
         for dbc in &inputs.dbcs {
-            let dest = temp.path().join(relative(dbc, root)?);
-            write(&dest, &read(dbc, m1_workspace::DBC_EXT)?)?;
+            let path = relative(dbc, root)?;
+            let source = read(dbc, m1_workspace::DBC_EXT)?;
+            write(&temp.path().join(path), &source)?;
+            if let Some(sources) = &mut index {
+                sources.dbcs.insert(portable_path(path)?, source);
+            }
         }
         let staged_config = config
             .as_ref()
@@ -166,6 +207,9 @@ impl Snapshot {
                 return Err("invalid parameter configuration".into());
             }
             write(dest, &config)?;
+            if let Some(sources) = &mut index {
+                sources.config = Some(config);
+            }
         }
         // All inputs, including DBC layouts and calibration, are owned by
         // Loaded. Remove the private files before running any simulated ticks.
@@ -173,7 +217,14 @@ impl Snapshot {
         temp.close()
             .map_err(|_| "could not remove the private evaluator snapshot")?;
         let loaded = result.map_err(|_| PROJECT_ERROR)?;
-        if loaded.scripts.len() != inputs.scripts.len() {
+        if loaded.scripts.len() != inputs.scripts.len()
+            || index.is_some_and(|source| {
+                loaded
+                    .scripts
+                    .iter()
+                    .any(|script| !source.scripts.contains_key(&script.name))
+            })
+        {
             return Err("evaluator did not load every selected script".into());
         }
         if loaded

@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::analyze::{self, Input};
-use crate::{calibration, can, completeness, doc, project_check, simulation, symbols};
+use crate::{calibration, can, completeness, doc, impact, project_check, simulation, symbols};
 
 /// Guidance surfaced to the agent on connect.
 const INSTRUCTIONS: &str = "\
@@ -30,7 +30,9 @@ it reports unknown types, opaque references, unmodelled intrinsics, and skipped 
 `m1_lint_rule` for the rationale and fix behavior of an exact L-code. `m1_symbols` lists a \
 project's channels/parameters/functions.
 Use `m1_eval_coverage` to check evaluator support, then `m1_simulate` for an inline scenario. \
-Request specific outputs only when the user wants their values shared.
+Request specific outputs only when the user wants their values shared. Use `m1_compare_calibration` \
+for two .m1cfg exports and `m1_change_impact` for two project revisions. Static dependents are \
+possible effects. A simulation compares observed behavior only for that scenario.
 CAN: never judge CAN traffic from the `.m1dbc` files alone — a DBC carries no bus until a script \
 binds it with `DBC.<Name>.Init(<bus>)` (M1 Build Error 1375 if none does), and CAN identifiers are \
 per bus. Call `m1_can` for any CAN question: it reports each DBC module's bus binding (with the \
@@ -269,6 +271,21 @@ pub struct CalibrationParams {
     pub parameters: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImpactParams {
+    /// Baseline Project.m1prj in an existing local directory.
+    pub before: PathBuf,
+    /// Candidate Project.m1prj in an existing local directory.
+    pub after: PathBuf,
+    /// Optional inline JSON object or TOML scenario to execute on both revisions.
+    pub scenario: Option<simulation::ScenarioInput>,
+    /// Disclose relative filenames and symbol names. No payloads or values are returned.
+    #[serde(default)]
+    pub include_names: bool,
+    pub firmware: Option<String>,
+}
+
 /// Keep synchronous project loads and tick loops off the stdio runtime.
 async fn read_only<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -429,6 +446,26 @@ impl M1Server {
         analyze::format(&input, p.check_only)
             .map(Json)
             .map_err(|e| ErrorData::invalid_params(e, None))
+    }
+
+    #[tool(
+        description = "Compare two existing local M1 project revisions. Separates file and calibration edits from possible downstream scripts and writes. Pass an optional scenario to compare observed channels, CAN, serial and schedule events. Sparse columns and different time grids remain uncompared. No shell or Git commands.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn m1_change_impact(
+        &self,
+        Parameters(p): Parameters<ImpactParams>,
+    ) -> Result<Json<impact::ImpactOutcome>, ErrorData> {
+        validate_firmware(p.firmware.as_deref())?;
+        read_only(move || {
+            impact::compare(&p.before, &p.after, p.scenario.as_ref(), p.include_names)
+        })
+        .await
     }
 
     #[tool(
