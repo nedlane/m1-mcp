@@ -10,6 +10,7 @@ pub mod analyze;
 pub mod can;
 pub mod completeness;
 pub mod doc;
+mod inputs;
 pub mod limits;
 pub mod loader;
 pub mod project_check;

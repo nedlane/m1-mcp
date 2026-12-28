@@ -6,14 +6,14 @@
 //! additionally layers in the discovered `parameters.m1cfg` and every `.m1dbc`;
 //! this module does the same so an agent gets the same model as the CLI.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use m1_typecheck::parsed::{self, ParsedScript};
 use m1_typecheck::project::Project;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::limits;
+use crate::inputs::{self, ProjectInputs};
 
 /// Whether project parameter configuration was found and loaded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -63,6 +63,10 @@ pub struct ProjectLoadReport {
     /// Number of scripts successfully read and parsed into the shared script
     /// set. Syntax diagnostics do not make a readable script "skipped".
     pub script_count: usize,
+    /// Other project roots excluded before counting or reading files.
+    pub nested_projects: usize,
+    /// Descendant symlinks excluded from discovery.
+    pub skipped_links: usize,
     pub skipped_dbcs: Vec<SkippedInput>,
     pub skipped_scripts: Vec<SkippedInput>,
 }
@@ -82,46 +86,9 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn absolute_script_path(path: &Path) -> Result<PathBuf, String> {
-    let absolute = std::path::absolute(path)
-        .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-    Ok(normalized)
-}
-
-/// Bound the whole-project work a single request can trigger: error if the
-/// project rooted at `project_path` contains more than
-/// [`limits::MAX_PROJECT_SCRIPTS`] `.m1scr` files. Both project-wide operations
-/// (`m1_typecheck` given a `project`, and `m1_symbols`) call this first, so an
-/// over-limit project fails fast rather than walking and parsing an unbounded
-/// number of scripts on the single server task. The check is a directory walk
-/// only — no file contents are read — and runs before the project model is
-/// loaded.
+/// Check the selected project's script budget without opening its files.
 pub fn check_project_script_budget(project_path: &Path) -> Result<(), String> {
-    let Some(root) = project_path.parent() else {
-        return Ok(());
-    };
-    let count = m1_workspace::find_scripts(root).len();
-    check_script_count(count)
-}
-
-fn check_script_count(count: usize) -> Result<(), String> {
-    if count > limits::MAX_PROJECT_SCRIPTS {
-        return Err(format!(
-            "project has {count} .m1scr files, which exceeds the {} script per-request limit; \
-             narrow the project or run the CLI directly",
-            limits::MAX_PROJECT_SCRIPTS,
-        ));
-    }
-    Ok(())
+    ProjectInputs::discover(project_path).map(|_| ())
 }
 
 /// Load `project_path` (`Project.m1prj`), layer in the discovered
@@ -139,6 +106,26 @@ pub fn load_project_full_with_inline(
     project_path: &Path,
     inline: Option<(&Path, &str)>,
 ) -> Result<LoadedProject, String> {
+    let files = ProjectInputs::discover(project_path)?;
+    let dir = inputs::project_dir(project_path);
+    let inline_path = inline
+        .map(|(path, _)| {
+            inputs::check_script(project_path, path, true)?;
+            inputs::logical_path(path)
+        })
+        .transpose()?;
+    let inline_name = inline.and_then(|(path, _)| path.file_name()?.to_str());
+    if let Some(replacement) = &inline_path {
+        let mut existing = false;
+        for path in &files.scripts {
+            if inputs::logical_path(path)? == *replacement {
+                existing = true;
+            } else if path.file_name().and_then(|n| n.to_str()) == inline_name {
+                return Err("ambiguous script filename in inline context".into());
+            }
+        }
+        inputs::check_script_count(files.scripts.len() + usize::from(!existing))?;
+    }
     let mut p = Project::load(project_path).map_err(|e| format!("failed to load project: {e}"))?;
 
     let mut report = ProjectLoadReport {
@@ -147,20 +134,13 @@ pub fn load_project_full_with_inline(
         dbc_state: DbcLoadState::NoneFound,
         loaded_dbcs: Vec::new(),
         script_count: 0,
+        nested_projects: files.nested_projects,
+        skipped_links: files.skipped_links,
         skipped_dbcs: Vec::new(),
         skipped_scripts: Vec::new(),
     };
 
-    let Some(dir) = project_path.parent() else {
-        return Ok(LoadedProject {
-            project: p,
-            script_paths: Vec::new(),
-            scripts: Vec::new(),
-            report,
-        });
-    };
-
-    if let Some(cfg) = m1_workspace::find_config_file(dir) {
+    if let Some(cfg) = inputs::configuration(project_path)? {
         p = p
             .with_config(&cfg)
             .map_err(|e| format!("config {}: {e}", cfg.display()))?;
@@ -169,7 +149,7 @@ pub fn load_project_full_with_inline(
         };
     }
 
-    let dbc_files = m1_workspace::find_dbc_files(dir);
+    let dbc_files = files.dbcs;
     report.dbc_state = if dbc_files.is_empty() {
         DbcLoadState::NoneFound
     } else {
@@ -195,14 +175,8 @@ pub fn load_project_full_with_inline(
 
     let mut sources = Vec::new();
     let mut script_paths = Vec::new();
-    let inline_name = inline.and_then(|(path, _)| path.file_name()?.to_str());
-    let inline_path = inline
-        .map(|(path, _)| absolute_script_path(path))
-        .transpose()?;
     let mut replaced_inline = false;
-    let discovered_scripts = m1_workspace::find_scripts(dir);
-    check_script_count(discovered_scripts.len())?;
-    for script in discovered_scripts {
+    for script in files.scripts {
         let Some(name) = script.file_name().and_then(|name| name.to_str()) else {
             report.skipped_scripts.push(SkippedInput {
                 path: path_string(&script),
@@ -211,7 +185,7 @@ pub fn load_project_full_with_inline(
             continue;
         };
         let source = match inline {
-            Some((_, source)) if inline_path.as_ref() == Some(&absolute_script_path(&script)?) => {
+            Some((_, source)) if inline_path.as_ref() == Some(&inputs::logical_path(&script)?) => {
                 replaced_inline = true;
                 Ok(source.to_string())
             }
