@@ -6,7 +6,7 @@ agents live access to the MoTeC **M1 script** toolchain. An agent editing
 edits — instead of guessing at builtin signatures and enum spellings, then
 shipping code it never checked.
 
-It wraps the M1 toolchain library crates (`m1-typecheck`, `m1-lint`, `m1-fmt`)
+It calls `m1-typecheck`, `m1-lint`, `m1-fmt`, `m1-can` and `m1-eval`
 **in-process**, so it is a single self-contained binary with no dependency on
 having the CLIs installed on your `PATH`.
 
@@ -24,6 +24,10 @@ having the CLIs installed on your `PATH`.
 | `m1_format` | Format M1 source to the M1 style, or (in `check_only` mode) just report whether it is already formatted. |
 | `m1_symbols` | Load a `Project.m1prj` and list its workspace symbols — channels, parameters, constants, functions, tables, objects — with kind, value type, unit, security and a project-load report. |
 | `m1_can` | Inspect a project's CAN setup: every `.m1dbc` module with the bus a script binds it to, every message with its CAN id, and each repeated id judged `same-bus`, `different-bus` or `unknown`. The response also reports project inputs that could not be loaded. |
+| `m1_eval_coverage` | Check evaluator support, hardware models, stubs and schedule availability without running the project. |
+| `m1_simulate` | Run an inline scenario offline and return a summary. Ask for specific channels to see their last values. |
+| `m1_compare_calibration` | Compare parameters, table sites and units in two local `.m1cfg` exports. |
+| `m1_change_impact` | Compare two local project revisions, trace potential dependents and optionally run the same scenario on both. |
 
 The `m1_can` handler delegates in-process to the versioned
 [`m1-can`](https://github.com/nedlane/m1-can) library. The CLI, MCP server, and
@@ -69,7 +73,8 @@ are the same bus either way.
 
 ### Project-load reports
 
-Every project-backed result includes `load_report`. It names the main project,
+Typecheck, project checks, completeness, symbols and CAN inspection include a
+`load_report` when given a project. It names the main project,
 the discovered parameter configuration, each successfully loaded `.m1dbc`, and
 the number of readable scripts. Missing configuration and a project with no DBC
 files are separate explicit states.
@@ -80,6 +85,82 @@ the partial result and lists every skipped path with its error. Treat a result
 with skipped inputs as partial, even when its diagnostics or CAN overlaps are
 otherwise empty.
 
+Discovery treats a nested `Project.m1prj` as a separate project and skips
+`.git` and descendant symlinks. It counts excluded projects and links in
+`nested_projects` and `skipped_links`. Project markers and file extensions
+match without regard to ASCII case. An explicit script path or inline
+`context_path` must belong to the selected project. The nearest directory
+with a regular `.m1cfg` supplies the calibration, with `parameters.m1cfg`
+preferred. The search stops at the repository root or before an enclosing
+project, so a versioned subdirectory can use a shared repository tune.
+
+### Simulating a change
+
+First call `m1_eval_coverage` with `project`. It counts supported constructs,
+assumptions, adapter routes, stubs, unsupported operations and trigger roles.
+Set `include_names` to inspect the names in each group. Check
+`schedule_available` before running a whole project. Coverage describes the
+offline model. A successful run means the supplied scenario executed.
+Check the observed outputs against your expectations separately.
+
+For example, call `m1_simulate` with these arguments to run a synthetic
+controller for three ticks at 100 Hz.
+
+```json
+{
+  "project": "candidate/Project.m1prj",
+  "scenario": {
+    "mode": "whole-project",
+    "base_rate_hz": 100,
+    "duration_s": 0.03,
+    "inputs": [
+      {"channel": "Root.Bench.Speed", "series": [[0.0, 3.0], [0.02, 5.0]]}
+    ]
+  }
+}
+```
+
+The response counts ticks, periodic executions, channels, external sources,
+defaulted inputs, hardware routes and virtual CAN and serial transfers.
+It omits source paths, channel names, values and bytes by default. Add
+`"outputs": ["Root.Bench.Response"]` to request the last recorded value,
+sample count and external-source flag for that exact channel.
+
+`scenario` accepts an inline JSON object or TOML string in the pinned
+[m1-eval](https://github.com/C-Nucifora/m1-eval) format. Function and cone
+modes require `target` and `base_rate_hz`. Whole-project mode can derive the
+base rate. Use `can.rx` and `serial.rx` for timed virtual input. The pinned
+evaluator cannot model `[simulation]` settings. The server rejects those
+requests so they cannot silently run without the requested hardware models.
+
+### Comparing tunes and revisions
+
+For `m1_compare_calibration`, pass `before` and `after` paths to existing
+`.m1cfg` files. It counts added, removed and modified parameters and tables.
+Set `include_names` for changes by symbol. Numeric values use M1 storage
+precision. Named enums and Boolean cells retain their text. Units and
+storage types matter. Tables are compared by ordered site coordinates.
+If the axes change, the report flags that change and omits a cell count.
+To share selected scalar values, add `"parameters": ["Root.Bench.Gain"]`.
+Project constants and raw table cells stay outside this response.
+
+For `m1_change_impact`, give `before` and `after` paths to two existing
+`Project.m1prj` files. The server reads both versions without invoking Git.
+Optionally add the same inline `scenario` as above. Set `include_names` to
+include relative filenames and symbol names. Results have three sections.
+
+- `edits` records changes in decoded project XML, named components, scripts,
+  DBC files and the calibration. Formatting and comment edits can appear here.
+- `potential_dependents` follows resolved reads, writes and helper calls in
+  each revision separately. It excludes edited scripts from the dependent
+  list. This is a static estimate. Dynamic references and unresolved calls
+  can hide edges. DBC edits are flagged separately as untraced.
+- `observed` is null without a scenario. With a scenario, it compares dense
+  channels on identical time grids, ordered CAN and serial transfers and
+  periodic executions. Sparse channels and differing grids are listed as
+  uncompared. A failed run returns an error identifying the revision.
+  No channel values or transfer payloads are returned.
+
 ### Analysis completeness and firmware target
 
 Zero diagnostics does not prove that every expression or reference was
@@ -89,7 +170,8 @@ unresolved references, intrinsic calls missing from the catalogue, and
 incomplete `when` subjects. The percentages are telemetry, not a pass/fail
 gate. Its `load_report` identifies any project inputs omitted from the model.
 
-Doc-search, lookup, typecheck and completeness results include
+Doc search, lookup, typecheck, completeness, project checks, evaluator
+coverage, simulation and change impact results include
 `catalogue_target`, naming the firmware/manual capture behind builtin signatures
 and enums. Those tools accept an optional `firmware` assertion. An unavailable
 target is rejected before analysis with an invalid-parameters error whose data
@@ -127,42 +209,36 @@ it is fixable, its one-line summary, and the linter's full explanation.
 
 ## Scope and limits
 
-`m1-mcp` is an **analysis and format bridge** — it lets an agent look up M1
-semantics and run the read-only analysers (`m1_doc_search`, `m1_doc_lookup`,
-`m1_typecheck`, `m1_check_project`, `m1_completeness`, `m1_lint`,
-`m1_lint_rule`, `m1_format`, `m1_symbols`, `m1_can`) over the code it writes.
-It is **not** full toolchain parity: it does not evaluate M1 scripts, does not
-mutate projects or write files back, and does not generate docs or
-visualisations. Use the individual CLIs (or the LSP/editor integrations) for
-those.
+The server reads local files with the permissions of its process. Run it
+with trusted projects and clients. Simulation uses a temporary directory
+containing only the selected inputs. On Unix the directory and files are
+owner-only. The server removes the copy before executing any ticks.
+It rejects missing or ambiguous declared scripts and malformed evaluator
+inputs. It never writes back to the project or connects to a device.
 
-Because the server speaks MCP over **stdio** on a single process, every request
-is bounded so no one call can monopolise it:
-
-- **Inline `source` and file reads** are capped at **2 MiB** per request; a
-  larger payload (or a `path` to a larger file, rejected on its size before it
-  is read) returns a structured error naming the limit.
-- **Project-wide operations** (`m1_typecheck` given a `project`,
-  `m1_check_project`, `m1_completeness`, `m1_symbols` and `m1_can`) walk at most
-  **2000** `.m1scr` files; a larger project tree is rejected before it is
-  loaded.
-- **Whole-project diagnostic responses** return at most **5000** diagnostic or
-  formatting-warning records. `m1_check_project` also defaults to 100 records
-  per file and reports whenever either bound truncates its response.
-
-The limits are compile-time constants (see `src/limits.rs`), sized well above
-any realistic interactive request — a project that hits them should be run
-through the CLI directly.
+- Inline source, explicit script reads and inline scenarios have a **2 MiB**
+  request limit. Each discovered project input has a **64 MiB** read limit.
+- Project discovery accepts up to **2000** scripts per request across both
+  revisions of a comparison. It reports an error if traversal would exceed
+  the workspace depth bound of 64 levels.
+- Whole-project checks return up to **5000** diagnostic and format warning
+  records. The default is 100 per file. Truncation is explicit.
+- The evaluator retains the full trace in memory even for a summary. Choose
+  a duration and tick rate that fit the host. There is no additional MCP tick
+  cap by default. To reject larger runs before execution, set
+  `M1_MCP_MAX_SIMULATION_TICKS` to a positive integer in the server
+  environment. The check applies to each run, including derived base rates.
+  The evaluator still enforces its own numeric, scheduling and storage bounds.
 
 ## Install
 
 Download the binary for your platform from the
 [latest release](https://github.com/nedlane/m1-mcp/releases/latest), rename it to
 `m1-mcp` (`m1-mcp.exe` on Windows), mark it executable, and put it on your
-`PATH`. Or build from source:
+`PATH`. To build from source, replace `<release-tag>` with a published tag.
 
 ```sh
-cargo install --git https://github.com/nedlane/m1-mcp --tag v0.1.0
+cargo install --git https://github.com/nedlane/m1-mcp --locked --tag '<release-tag>'
 ```
 
 ## Use it with Claude Code
@@ -199,8 +275,9 @@ require the matching `m1-typecheck` tag. During a release cascade, that has made
 Dependabot select an older tag and fail dependency resolution instead of
 opening a pull request.
 
-Update the `m1-typecheck` and `m1-can` tags together in `Cargo.toml` after both
-releases exist, refresh `Cargo.lock`, and run the build and test commands above.
+Update the `m1-typecheck` and `m1-can` tags together in `Cargo.toml` and
+check that `m1-eval` uses the same pins. Refresh `Cargo.lock` and run the
+build and test commands above.
 Dependabot remains a backstop for compatible updates to the rest of the M1
 toolchain.
 
