@@ -74,6 +74,30 @@ fn json_function_and_cone_runs_accept_scoped_and_absolute_inputs() {
 }
 
 #[test]
+fn duplicate_calibration_names_and_root_aliases_fail_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    let scenario = ScenarioInput::Toml(SCENARIO.into());
+    for alias in ["Bench.Gain", "Root.Bench.Gain"] {
+        let xml = format!(
+            r#"<Configuration>
+            <Parameter Name="Bench.Gain"><Cell Type="f32">2.5</Cell></Parameter>
+            <Parameter Name="{alias}"><Cell Type="f32">37.25</Cell></Parameter>
+            </Configuration>"#
+        );
+        fs::write(dir.path().join("parameters.m1cfg"), xml).unwrap();
+        for error in [
+            simulate(&project, &scenario, &[]).unwrap_err(),
+            coverage(&project, false).unwrap_err(),
+        ] {
+            assert!(error.contains("unique"), "{error}");
+            assert!(!error.contains("Bench") && !error.contains("37.25"));
+            assert!(!error.contains(&dir.path().display().to_string()));
+        }
+    }
+}
+
+#[test]
 fn static_coverage_exposes_assumptions_without_executing_anything() {
     let dir = tempfile::tempdir().unwrap();
     let project = common::controller(dir.path());

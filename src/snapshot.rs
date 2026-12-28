@@ -201,11 +201,7 @@ impl Snapshot {
             .map(|_| temp.path().join("parameters.m1cfg"));
         if let (Some(config), Some(dest)) = (&config, &staged_config) {
             let config = read(config, m1_workspace::CONFIG_EXT)?;
-            if !roxmltree::Document::parse(&config)
-                .is_ok_and(|doc| doc.root_element().has_tag_name("Configuration"))
-            {
-                return Err("invalid parameter configuration".into());
-            }
+            crate::calibration::validate(&config)?;
             write(dest, &config)?;
             if let Some(sources) = &mut index {
                 sources.config = Some(config);

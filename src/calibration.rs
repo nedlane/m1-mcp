@@ -99,6 +99,12 @@ fn parse(xml: Option<&str>) -> Result<Index, String> {
     Ok(entries)
 }
 
+/// Apply the comparison tool's canonical-name and cell checks before the
+/// evaluator can silently overwrite duplicate parameters in a snapshot.
+pub(crate) fn validate(xml: &str) -> Result<(), String> {
+    parse(Some(xml)).map(drop)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
