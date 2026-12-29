@@ -600,6 +600,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "m1-eval"
+version = "0.6.2"
+source = "git+https://github.com/C-Nucifora/m1-eval.git?tag=v0.6.2#b74fced2c931bcf353a5485f836243c07d137e31"
+dependencies = [
+ "clap",
+ "m1-can",
+ "m1-core",
+ "m1-typecheck",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "m1-fmt"
 version = "0.18.3"
 source = "git+https://github.com/C-Nucifora/m1-fmt.git?tag=v0.18.3#f39bb322af47e27f8fe76cf05870583f148f3b74"
@@ -633,16 +649,19 @@ dependencies = [
  "anyhow",
  "m1-can",
  "m1-core",
+ "m1-eval",
  "m1-fmt",
  "m1-lint",
  "m1-typecheck",
  "m1-workspace",
  "rmcp",
+ "roxmltree",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

@@ -251,6 +251,9 @@ pub struct TypecheckOutcome {
 /// so cross-script and reference-keyword resolution runs; otherwise the script
 /// is checked standalone.
 pub fn typecheck(input: &Input, project_path: Option<&Path>) -> Result<TypecheckOutcome, String> {
+    if let (Some(project), Input::Path(path)) = (project_path, input) {
+        crate::inputs::check_script(project, path, false)?;
+    }
     let resolved = input.resolve()?;
     // `context_path` is analysis context, not the source document: diagnostics
     // for request-provided text must retain the explicit inline provenance
@@ -260,13 +263,6 @@ pub fn typecheck(input: &Input, project_path: Option<&Path>) -> Result<Typecheck
     } else {
         source_dto(resolved.script_path)
     };
-
-    // Bound the whole-project work before loading anything: refuse a project
-    // whose tree carries more than `MAX_PROJECT_SCRIPTS` scripts (fail fast, on
-    // a directory walk only — see `loader::check_project_script_budget`).
-    if let Some(pp) = project_path {
-        loader::check_project_script_budget(pp)?;
-    }
 
     let inline = if resolved.inline {
         resolved
@@ -287,8 +283,12 @@ pub fn typecheck(input: &Input, project_path: Option<&Path>) -> Result<Typecheck
     // One upstream entry point owns the full pass list and diagnostics policy.
     // Discover from the logical script directory first, then the project
     // directory, matching the CLI while keeping inline context paths read-only.
-    let discovery_dir = resolved
-        .script_path
+    let logical = inline
+        .map(|(path, _)| crate::inputs::logical_path(path))
+        .transpose()?;
+    let discovery_dir = logical
+        .as_deref()
+        .or(resolved.script_path)
         .and_then(Path::parent)
         .or_else(|| project_path.and_then(Path::parent));
     let options = ProjectCheckOptions::discover(discovery_dir);

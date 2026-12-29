@@ -81,7 +81,6 @@ pub fn analyze_project(
     project_path: &Path,
     script_filter: Option<&str>,
 ) -> Result<CompletenessOutcome, String> {
-    loader::check_project_script_budget(project_path)?;
     let mut loaded = loader::load_project_full(project_path)?;
 
     let cfg_loaded = matches!(

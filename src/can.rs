@@ -24,7 +24,6 @@ pub fn inspect(
     filter: Option<&str>,
     limit: usize,
 ) -> Result<CanOutcome, String> {
-    crate::loader::check_project_script_budget(project_path)?;
     let loaded = crate::loader::load_project_full(project_path)?;
     let can = m1_can::inspect_loaded(&loaded.project, &loaded.scripts, filter, limit);
     Ok(CanOutcome {

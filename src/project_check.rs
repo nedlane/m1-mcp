@@ -139,7 +139,6 @@ pub fn check_project(
     if options.checks.is_empty() {
         return Err("`checks` must contain at least one of typecheck, lint, or format".to_string());
     }
-    loader::check_project_script_budget(project_path)?;
     let loaded = loader::load_project_full(project_path)?;
     check_loaded_project(project_path, options, loaded)
 }
