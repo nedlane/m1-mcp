@@ -42,6 +42,33 @@ fn redacted_runs_keep_values_private_and_allow_selected_results() {
 }
 
 #[test]
+fn simulation_and_project_checks_prefer_the_exact_parameters_filename() {
+    use m1_mcp::loader::{ConfigurationLoad, load_project_full};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = common::controller(dir.path());
+    let canonical = dir.path().join("parameters.m1cfg");
+    let other_tune = fs::read_to_string(&canonical)
+        .unwrap()
+        .replace("2.5", "4.0");
+    fs::write(dir.path().join("backup.m1cfg"), &other_tune).unwrap();
+    let variant = dir.path().join("PARAMETERS.M1CFG");
+    // On case-insensitive volumes this path already names the canonical file.
+    if !variant.exists() {
+        fs::write(variant, other_tune).unwrap();
+    }
+    assert_eq!(
+        load_project_full(&project).unwrap().report.configuration,
+        ConfigurationLoad::Loaded {
+            path: canonical.display().to_string()
+        }
+    );
+    let scenario = ScenarioInput::Toml(SCENARIO.into());
+    let result = simulate(&project, &scenario, &["Root.Bench.Response".into()]).unwrap();
+    assert_eq!(result.outputs[0].last_value, 13.5);
+}
+
+#[test]
 fn json_function_and_cone_runs_accept_scoped_and_absolute_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let project = common::controller(dir.path());

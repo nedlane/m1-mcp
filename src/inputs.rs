@@ -1,6 +1,7 @@
 //! One ownership rule for project checks, unsaved buffers and simulations.
 //! The tagged workspace extension walkers span every project below a root.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -122,6 +123,22 @@ impl ProjectInputs {
     }
 }
 
+// Match m1-workspace's calibration precedence until the next tagged release.
+fn preferred_config(configs: Vec<OsString>) -> Option<OsString> {
+    const CANONICAL: &str = "parameters.m1cfg";
+    configs
+        .into_iter()
+        .map(|name| {
+            (
+                name != CANONICAL,
+                !name.eq_ignore_ascii_case(CANONICAL),
+                name,
+            )
+        })
+        .min()
+        .map(|(_, _, name)| name)
+}
+
 /// Keep root-level calibration exports for versioned project subdirectories.
 /// A nested project cannot implicitly borrow its enclosing project's tune.
 pub(crate) fn configuration(project: &Path) -> Result<Option<PathBuf>, String> {
@@ -151,8 +168,7 @@ pub(crate) fn configuration(project: &Path) -> Result<Option<PathBuf>, String> {
                 }
             }
         }
-        configs.sort_by_key(|name| (!name.eq_ignore_ascii_case("parameters.m1cfg"), name.clone()));
-        if let Some(name) = configs.first() {
+        if let Some(name) = preferred_config(configs) {
             return Ok(Some(if level == 0 { root } else { dir }.join(name)));
         }
         if repo {
@@ -217,4 +233,25 @@ pub(crate) fn check_script(project: &Path, path: &Path, inline: bool) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_choice_is_independent_of_directory_order_and_case_folding() {
+        // Some filesystems cannot store both spellings in a single directory.
+        let pick =
+            |names: &[&str]| preferred_config(names.iter().map(OsString::from).collect()).unwrap();
+        let mut names = ["backup.m1cfg", "PARAMETERS.M1CFG", "parameters.m1cfg"];
+        assert_eq!(pick(&names), "parameters.m1cfg");
+        names.reverse();
+        assert_eq!(pick(&names), "parameters.m1cfg");
+        assert_eq!(
+            pick(&["A.m1cfg", "Parameters.M1cfg", "PARAMETERS.M1CFG"]),
+            "PARAMETERS.M1CFG"
+        );
+        assert_eq!(pick(&["z.m1cfg", "a.M1CFG"]), "a.M1CFG");
+    }
 }

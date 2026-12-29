@@ -90,9 +90,11 @@ Discovery treats a nested `Project.m1prj` as a separate project and skips
 `nested_projects` and `skipped_links`. Project markers and file extensions
 match without regard to ASCII case. An explicit script path or inline
 `context_path` must belong to the selected project. The nearest directory
-with a regular `.m1cfg` supplies the calibration, with `parameters.m1cfg`
-preferred. The search stops at the repository root or before an enclosing
-project, so a versioned subdirectory can use a shared repository tune.
+with a regular `.m1cfg` supplies the calibration. The server prefers the exact
+name `parameters.m1cfg`, then case variants, then any other calibration.
+It breaks ties by filename in lexical order. The search stops at the repository
+root or before an enclosing project, so a versioned subdirectory can use a
+shared repository tune.
 
 ### Simulating a change
 
